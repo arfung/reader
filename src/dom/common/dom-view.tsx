@@ -180,6 +180,20 @@ abstract class DOMView<State extends DOMViewState, Data> {
 
 	protected _iframeCoordScaleFactor = 1;
 
+	/**
+	 * The scale the iframe element itself is drawn at. A view that zooms this
+	 * way (see _setIframeScale()) gets what browser zoom would give it: the
+	 * document is laid out in a viewport that's smaller by the same factor.
+	 */
+	protected _iframeScale = 1;
+
+	/**
+	 * The factor from the coordinates of rects in the iframe to our own
+	 */
+	protected get _iframeToScreenScale(): number {
+		return this._iframeCoordScaleFactor * this._iframeScale;
+	}
+
 	private _zoomRectsUnscaledCache: boolean | null = null;
 
 	/**
@@ -636,10 +650,10 @@ abstract class DOMView<State extends DOMViewState, Data> {
 
 	protected _scaleDOMRect(rect: DOMRect): DOMRect {
 		return new DOMRect(
-			rect.x * this._iframeCoordScaleFactor,
-			rect.y * this._iframeCoordScaleFactor,
-			rect.width * this._iframeCoordScaleFactor,
-			rect.height * this._iframeCoordScaleFactor
+			rect.x * this._iframeToScreenScale,
+			rect.y * this._iframeToScreenScale,
+			rect.width * this._iframeToScreenScale,
+			rect.height * this._iframeToScreenScale
 		);
 	}
 
@@ -1559,8 +1573,8 @@ abstract class DOMView<State extends DOMViewState, Data> {
 		}
 
 		this._options.onOpenViewContextMenu({
-			x: br.x + event.clientX * this._iframeCoordScaleFactor,
-			y: br.y + event.clientY * this._iframeCoordScaleFactor,
+			x: br.x + event.clientX * this._iframeToScreenScale,
+			y: br.y + event.clientY * this._iframeToScreenScale,
 			overlay,
 			position,
 		});
@@ -1606,8 +1620,8 @@ abstract class DOMView<State extends DOMViewState, Data> {
 		if (this._selectedAnnotationIDs.includes(id)) {
 			this._options.onOpenAnnotationContextMenu({
 				ids: this._selectedAnnotationIDs,
-				x: br.x + event.clientX * this._iframeCoordScaleFactor,
-				y: br.y + event.clientY * this._iframeCoordScaleFactor,
+				x: br.x + event.clientX * this._iframeToScreenScale,
+				y: br.y + event.clientY * this._iframeToScreenScale,
 				view: true,
 			});
 		}
@@ -1615,8 +1629,8 @@ abstract class DOMView<State extends DOMViewState, Data> {
 			this._options.onSelectAnnotations([id], event.nativeEvent);
 			this._options.onOpenAnnotationContextMenu({
 				ids: [id],
-				x: br.x + event.clientX * this._iframeCoordScaleFactor,
-				y: br.y + event.clientY * this._iframeCoordScaleFactor,
+				x: br.x + event.clientX * this._iframeToScreenScale,
+				y: br.y + event.clientY * this._iframeToScreenScale,
 				view: true,
 			});
 		}
@@ -2252,7 +2266,9 @@ abstract class DOMView<State extends DOMViewState, Data> {
 	}
 
 	private _getPinchDistance(event: TouchEvent): number {
-		return Math.hypot(
+		// Touches are in the iframe's coordinates, which change with its scale
+		// during the pinch, so measure in our own
+		return this._iframeScale * Math.hypot(
 			event.touches[0].clientX - event.touches[1].clientX,
 			event.touches[0].clientY - event.touches[1].clientY
 		);
@@ -2355,17 +2371,40 @@ abstract class DOMView<State extends DOMViewState, Data> {
 	}
 
 	protected _resizeIframeImmediate() {
+		this._layoutIframe();
+		if (this._iframeDocument) {
+			// Immediately reposition annotations
+			this._handleViewUpdate();
+		}
+	}
+
+	/**
+	 * Size the iframe so that, drawn at _iframeScale, it fills the container
+	 */
+	protected _layoutIframe() {
 		let dpr = window.devicePixelRatio || 1;
-		let width = Math.floor(this._container.clientWidth * dpr) / dpr;
-		let height = Math.floor(this._container.clientHeight * dpr) / dpr;
+		let width = Math.floor(this._container.clientWidth * dpr) / dpr / this._iframeScale;
+		let height = Math.floor(this._container.clientHeight * dpr) / dpr / this._iframeScale;
 		this._iframe.style.width = width + 'px';
 		this._iframe.style.height = height + 'px';
 		if (this._iframeDocument) {
 			this._iframeDocument.documentElement.style.width = width + 'px';
 			this._iframeDocument.documentElement.style.height = height + 'px';
-			// Immediately reposition annotations
-			this._handleViewUpdate();
 		}
+	}
+
+	/**
+	 * Zoom by scaling the iframe element and shrinking its viewport to match,
+	 * as browser zoom does. Unlike zooming elements in the document, this
+	 * keeps media queries, viewport units and fixed-position elements
+	 * consistent with the size of the content.
+	 */
+	protected _setIframeScale(scale: number) {
+		scale = parseFloat(scale.toFixed(3));
+		this._iframeScale = scale;
+		this._iframe.style.transformOrigin = '0 0';
+		this._iframe.style.transform = scale === 1 ? '' : `scale(${scale})`;
+		this._layoutIframe();
 	}
 
 	protected _resizeIframeLeading() {
@@ -2456,7 +2495,7 @@ abstract class DOMView<State extends DOMViewState, Data> {
 		return {
 			element,
 			fraction,
-			gap: (rect.top + fraction * rect.height) * this._iframeCoordScaleFactor,
+			gap: (rect.top + fraction * rect.height) * this._iframeToScreenScale,
 		};
 	}
 
@@ -2465,9 +2504,10 @@ abstract class DOMView<State extends DOMViewState, Data> {
 			return;
 		}
 		let rect = element.getBoundingClientRect();
-		let delta = (rect.top + fraction * rect.height) * this._iframeCoordScaleFactor - gap;
+		let delta = (rect.top + fraction * rect.height) * this._iframeToScreenScale - gap;
 		if (Math.abs(delta) >= 1) {
-			this._iframeWindow.scrollBy({ top: delta, behavior: 'instant' });
+			// The gap is in our coordinates, and the iframe scrolls in its own
+			this._iframeWindow.scrollBy({ top: delta / this._iframeScale, behavior: 'instant' });
 		}
 	}
 
