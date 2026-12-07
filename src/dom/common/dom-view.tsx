@@ -78,6 +78,9 @@ import { loadIFrameHTML } from "../../common/lib/iframe";
 
 const PEN_ACTIVE_TIMEOUT = 5 * 60 * 1000;
 
+// Smallest scale change applied during a pinch, so that jitter doesn't reflow the document
+const PINCH_MIN_SCALE_STEP = 0.005;
+
 abstract class DOMView<State extends DOMViewState, Data> {
 	readonly MIN_SCALE = 0.6;
 
@@ -177,6 +180,32 @@ abstract class DOMView<State extends DOMViewState, Data> {
 
 	protected _iframeCoordScaleFactor = 1;
 
+	private _zoomRectsUnscaledCache: boolean | null = null;
+
+	/**
+	 * Whether getClientRects() ignores the CSS zoom property, so that rects
+	 * have to be scaled by _iframeCoordScaleFactor. True in WebKit before it
+	 * implemented standard zoom. Detected rather than assumed from the
+	 * browser, because newer WebKit returns scaled rects like other engines.
+	 */
+	protected get _zoomRectsUnscaled(): boolean {
+		if (this._zoomRectsUnscaledCache === null) {
+			let unscaled = false;
+			if (CSS.supports('zoom', '2')) {
+				let probe = this._iframeDocument.createElement('div');
+				probe.style.cssText = 'position: absolute; visibility: hidden; width: 10px; height: 10px; zoom: 2;';
+				this._iframeDocument.documentElement.append(probe);
+				unscaled = probe.getBoundingClientRect().width < 15;
+				probe.remove();
+			}
+			this._zoomRectsUnscaledCache = unscaled;
+		}
+		return this._zoomRectsUnscaledCache;
+	}
+
+	/** Set while a change should keep this content in place, instead of the content at the top of the viewport */
+	private _scrollAnchorOverride: ScrollAnchor | null = null;
+
 	protected _previewAnnotation: NewAnnotation<WADMAnnotation> | null = null;
 
 	private _pendingIOSNote: { pointerId: number; note: NewAnnotation<WADMAnnotation> } | null = null;
@@ -189,7 +218,7 @@ abstract class DOMView<State extends DOMViewState, Data> {
 
 	protected _resizingAnnotationID: string | null = null;
 
-	protected _lastPinchDistance = 0;
+	protected _pinch: PinchState | null = null;
 
 	protected _outline!: OutlineItem[];
 
@@ -390,6 +419,8 @@ abstract class DOMView<State extends DOMViewState, Data> {
 		this._iframeDocument.addEventListener('pointermove', this._handlePointerMove.bind(this));
 		this._iframeDocument.addEventListener('touchstart', this._handleTouchStart.bind(this));
 		this._iframeDocument.addEventListener('touchmove', this._handleTouchMove.bind(this), { passive: false });
+		this._iframeDocument.addEventListener('touchend', this._handleTouchEnd.bind(this));
+		this._iframeDocument.addEventListener('touchcancel', this._handleTouchEnd.bind(this));
 		this._iframeWindow.addEventListener('dragstart', this._handleDragStart.bind(this), { capture: true });
 		this._iframeWindow.addEventListener('dragenter', this._handleDragEnter.bind(this));
 		this._iframeWindow.addEventListener('dragover', this._handleDragOver.bind(this));
@@ -431,6 +462,7 @@ abstract class DOMView<State extends DOMViewState, Data> {
 
 		this._iframeDocument.documentElement.classList.toggle('is-firefox', isFirefox);
 		this._iframeDocument.documentElement.classList.toggle('is-safari', isSafari);
+		this._iframeDocument.documentElement.classList.toggle('zoom-rects-unscaled', this._zoomRectsUnscaled);
 
 		// Pass options to setters that were delayed until iframe initialization
 		this.setAnnotations(this._options.annotations);
@@ -2206,7 +2238,96 @@ abstract class DOMView<State extends DOMViewState, Data> {
 
 	protected _handleTouchStart(event: TouchEvent) {
 		if (event.touches.length === 2) {
-			this._lastPinchDistance = Math.hypot(event.touches[0].pageX - event.touches[1].pageX, event.touches[0].pageY - event.touches[1].pageY);
+			this._startPinch(event);
+		}
+		else {
+			this._endPinch();
+		}
+	}
+
+	protected _handleTouchEnd(event: TouchEvent) {
+		if (event.touches.length < 2) {
+			this._endPinch();
+		}
+	}
+
+	private _getPinchDistance(event: TouchEvent): number {
+		return Math.hypot(
+			event.touches[0].clientX - event.touches[1].clientX,
+			event.touches[0].clientY - event.touches[1].clientY
+		);
+	}
+
+	private _startPinch(event: TouchEvent) {
+		this._endPinch();
+		let distance = this._getPinchDistance(event);
+		if (!distance) {
+			return;
+		}
+		this._pinch = {
+			startDistance: distance,
+			startScale: this.scale ?? 1,
+			targetScale: this.scale ?? 1,
+			anchor: this._getScrollAnchorAtPoint(
+				(event.touches[0].clientX + event.touches[1].clientX) / 2,
+				(event.touches[0].clientY + event.touches[1].clientY) / 2
+			),
+			frame: null,
+			changed: false,
+		};
+	}
+
+	private _updatePinch(event: TouchEvent) {
+		if (!this._pinch) {
+			this._startPinch(event);
+		}
+		let pinch = this._pinch;
+		if (!pinch) {
+			return;
+		}
+		// The scale follows the fingers: spreading them to twice the distance doubles it
+		let scale = pinch.startScale * this._getPinchDistance(event) / pinch.startDistance;
+		pinch.targetScale = Math.max(this.MIN_SCALE, Math.min(this.MAX_SCALE, scale));
+		// Scaling reflows the document, so do it at most once per frame, however many touch events arrive
+		pinch.frame ??= this._iframeWindow.requestAnimationFrame(() => {
+			pinch.frame = null;
+			this._applyPinchScale(pinch);
+		});
+	}
+
+	private _applyPinchScale(pinch: PinchState) {
+		if (this._pinch !== pinch || Math.abs(pinch.targetScale - (this.scale ?? 1)) < PINCH_MIN_SCALE_STEP) {
+			return;
+		}
+		pinch.changed = true;
+		// Keep the content between the fingers in place, rather than the content at the top of the viewport
+		this._scrollAnchorOverride = pinch.anchor;
+		try {
+			this._setScale(pinch.targetScale);
+		}
+		finally {
+			this._scrollAnchorOverride = null;
+		}
+		// Only what's needed to keep the view consistent. The view state is saved when the pinch ends.
+		this._displayedAnnotationCache = new WeakMap();
+		this._boundingPageRectCache = new WeakMap();
+		this._renderAnnotations(true);
+		this._repositionPopups();
+	}
+
+	private _endPinch() {
+		let pinch = this._pinch;
+		if (!pinch) {
+			return;
+		}
+		if (pinch.frame !== null) {
+			this._iframeWindow.cancelAnimationFrame(pinch.frame);
+			pinch.frame = null;
+			this._applyPinchScale(pinch);
+		}
+		this._pinch = null;
+		if (pinch.changed) {
+			this._handleViewUpdate();
 		}
 	}
 
@@ -2229,10 +2350,7 @@ abstract class DOMView<State extends DOMViewState, Data> {
 		// Handle pinch-to-zoom
 		else if (event.touches.length === 2) {
 			event.preventDefault();
-
-			let pinchDistance = Math.hypot(event.touches[0].pageX - event.touches[1].pageX, event.touches[0].pageY - event.touches[1].pageY);
-			this.zoomBy((pinchDistance / this._lastPinchDistance - 1) / 10);
-			this._lastPinchDistance = pinchDistance;
+			this._updatePinch(event);
 		}
 	}
 
@@ -2261,7 +2379,11 @@ abstract class DOMView<State extends DOMViewState, Data> {
 	 * can't be relied on (e.g. Safari supports it only since 27).
 	 */
 	protected _keepScrollPosition<T>(callback: () => T): T {
-		let anchor = this._iframeDocument ? this._getScrollAnchor() : null;
+		let anchor = this._scrollAnchorOverride;
+		// Nothing to keep in place at the top of the document
+		if (!anchor && this._iframeDocument && this._iframeWindow.scrollY > 0) {
+			anchor = this._getScrollAnchor();
+		}
 		let result = callback();
 		if (anchor) {
 			this._restoreScrollAnchor(anchor);
@@ -2278,41 +2400,63 @@ abstract class DOMView<State extends DOMViewState, Data> {
 	}
 
 	/**
-	 * The innermost candidate at the top of the viewport, with how far into it the
-	 * viewport starts (as a fraction of its height), or the first candidate below
-	 * the top of the viewport, with its distance from it
+	 * The innermost candidate at a height in the viewport (the top by default),
+	 * with how far into it that height is (as a fraction of its height), or the
+	 * first candidate below it, with its distance from the top of the viewport
+	 *
+	 * @param y In the coordinates of rects, which are unscaled in older Safari
 	 */
-	private _getScrollAnchor(): ScrollAnchor | null {
-		if (this._iframeWindow.scrollY <= 0) {
-			return null;
-		}
-		// Rects are in unscaled coordinates in Safari
+	private _getScrollAnchor(y = 0): ScrollAnchor | null {
+		// Rects are in unscaled coordinates in older Safari
 		let scaleFactor = this._iframeCoordScaleFactor;
 		let viewportHeight = this._iframeWindow.innerHeight / scaleFactor;
-		let atTop: Element | null = null;
-		let belowTop: Element | null = null;
+		let atY: Element | null = null;
+		let belowY: Element | null = null;
 		for (let element of this._getScrollAnchorCandidates()) {
 			let rect = element.getBoundingClientRect();
-			if (!rect.height || rect.bottom <= 0 || rect.top >= viewportHeight || this._isFixedPosition(element)) {
+			if (!rect.height || rect.bottom <= y || rect.top >= viewportHeight || this._isFixedPosition(element)) {
 				continue;
 			}
-			if (rect.top <= 0) {
+			if (rect.top <= y) {
 				// Nested candidates follow their ancestors, so the last one is the innermost
-				atTop = element;
+				atY = element;
 			}
-			else if (!belowTop) {
-				belowTop = element;
+			else if (!belowY) {
+				belowY = element;
 			}
 		}
-		let element = atTop || belowTop;
+		let element = atY || belowY;
 		if (!element) {
 			return null;
 		}
+		return this._createScrollAnchor(element, y);
+	}
+
+	/**
+	 * The innermost candidate at a point in the viewport (in event client
+	 * coordinates), or else the nearest one at or below the point's height
+	 */
+	private _getScrollAnchorAtPoint(clientX: number, clientY: number): ScrollAnchor | null {
+		let candidates = new Set(this._getScrollAnchorCandidates());
+		let element = this._iframeDocument.elementFromPoint(clientX, clientY);
+		while (element && !candidates.has(element)) {
+			element = element.parentElement;
+		}
+		if (element && !this._isFixedPosition(element) && element.getBoundingClientRect().height) {
+			// Where rects are unscaled (older Safari), so are client coordinates
+			return this._createScrollAnchor(element, clientY);
+		}
+		// The point is on something that can't be anchored to, like the space beside a heading
+		return this._getScrollAnchor(clientY);
+	}
+
+	private _createScrollAnchor(element: Element, y: number): ScrollAnchor {
 		let rect = element.getBoundingClientRect();
+		let fraction = Math.max(0, Math.min(1, (y - rect.top) / rect.height));
 		return {
 			element,
-			fraction: rect.top < 0 ? -rect.top / rect.height : 0,
-			gap: Math.max(rect.top, 0) * scaleFactor,
+			fraction,
+			gap: (rect.top + fraction * rect.height) * this._iframeCoordScaleFactor,
 		};
 	}
 
@@ -2748,11 +2892,22 @@ abstract class DOMView<State extends DOMViewState, Data> {
 	abstract print(): Promise<void>;
 }
 
+type PinchState = {
+	startDistance: number;
+	startScale: number;
+	targetScale: number;
+	/** The content between the fingers when the pinch started */
+	anchor: ScrollAnchor | null;
+	/** Pending animation frame which will apply targetScale */
+	frame: number | null;
+	changed: boolean;
+};
+
 type ScrollAnchor = {
 	element: Element;
-	/** How far into the element the viewport starts, as a fraction of its height */
+	/** The point in the element to keep in place, as a fraction of its height */
 	fraction: number;
-	/** Distance of the element below the top of the viewport, in viewport pixels */
+	/** Distance of that point below the top of the viewport, in viewport pixels */
 	gap: number;
 };
 

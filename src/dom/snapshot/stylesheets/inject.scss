@@ -1,5 +1,8 @@
 body > :not(#annotation-overlay) {
 	zoom: var(--scale, 1);
+	// iOS WebKit doesn't apply zoom to text while text autosizing is enabled
+	// (the default, and what "100%" resolves to), so only the layout scales
+	-webkit-text-size-adjust: none !important;
 }
 
 ::selection {
