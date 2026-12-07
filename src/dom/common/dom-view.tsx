@@ -2280,14 +2280,20 @@ abstract class DOMView<State extends DOMViewState, Data> {
 		if (!distance) {
 			return;
 		}
+		this._beginPinch(
+			(event.touches[0].clientX + event.touches[1].clientX) / 2,
+			(event.touches[0].clientY + event.touches[1].clientY) / 2,
+			distance
+		);
+	}
+
+	private _beginPinch(clientX: number, clientY: number, startDistance: number) {
+		this._endPinch();
 		this._pinch = {
-			startDistance: distance,
+			startDistance,
 			startScale: this.scale ?? 1,
 			targetScale: this.scale ?? 1,
-			anchor: this._getScrollAnchorAtPoint(
-				(event.touches[0].clientX + event.touches[1].clientX) / 2,
-				(event.touches[0].clientY + event.touches[1].clientY) / 2
-			),
+			anchor: this._getScrollAnchorAtPoint(clientX, clientY),
 			frame: null,
 			changed: false,
 		};
@@ -2302,9 +2308,12 @@ abstract class DOMView<State extends DOMViewState, Data> {
 			return;
 		}
 		// The scale follows the fingers: spreading them to twice the distance doubles it
-		let scale = pinch.startScale * this._getPinchDistance(event) / pinch.startDistance;
+		this._setPinchTargetScale(pinch, pinch.startScale * this._getPinchDistance(event) / pinch.startDistance);
+	}
+
+	private _setPinchTargetScale(pinch: PinchState, scale: number) {
 		pinch.targetScale = Math.max(this.MIN_SCALE, Math.min(this.MAX_SCALE, scale));
-		// Scaling reflows the document, so do it at most once per frame, however many touch events arrive
+		// Scaling reflows the document, so do it at most once per frame, however many events arrive
 		pinch.frame ??= this._iframeWindow.requestAnimationFrame(() => {
 			pinch.frame = null;
 			this._applyPinchScale(pinch);
@@ -2857,6 +2866,35 @@ abstract class DOMView<State extends DOMViewState, Data> {
 	zoomReset() {
 		this._setScale(1);
 		this._handleViewUpdate();
+	}
+
+	/**
+	 * Start a pinch that doesn't arrive as touch events, like one on an iPad's
+	 * trackpad, which only the app containing the view gets to see.
+	 *
+	 * @param x Where the pinch is, in the coordinates of the window containing the view
+	 * @param y
+	 */
+	startPinchZoom(x: number, y: number) {
+		let rect = this._iframe.getBoundingClientRect();
+		this._beginPinch(
+			(x - rect.left) / this._iframeToScreenScale,
+			(y - rect.top) / this._iframeToScreenScale,
+			1
+		);
+	}
+
+	/**
+	 * @param factor Scale of the pinch relative to its start
+	 */
+	updatePinchZoom(factor: number) {
+		if (this._pinch && factor > 0) {
+			this._setPinchTargetScale(this._pinch, this._pinch.startScale * factor);
+		}
+	}
+
+	endPinchZoom() {
+		this._endPinch();
 	}
 
 	protected abstract _setScale(scale: number): void;

@@ -685,6 +685,18 @@ class View {
 		this._activeView?.zoomReset();
 	}
 
+	startPinchZoom(x, y) {
+		this._activeView?.startPinchZoom?.(x, y);
+	}
+
+	updatePinchZoom(factor) {
+		this._activeView?.updatePinchZoom?.(factor);
+	}
+
+	endPinchZoom() {
+		this._activeView?.endPinchZoom?.();
+	}
+
 	navigate(location) {
 		this._activeView?.navigate(location);
 	}
