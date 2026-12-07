@@ -1467,7 +1467,8 @@ class PDFView {
 			this._iframeWindow.PDFViewerApplication.pdfCursorTools.switchTool(0);
 		}
 
-		if (this._options.platform === 'web') {
+		// WebKit on iOS keeps scrolling even if touchmove is cancelled, unless touch-action is none
+		if (this._options.platform === 'web' || this._options.platform === 'ios') {
 			this._iframeWindow.document.getElementById('viewerContainer').style.touchAction = tool.type !== 'pointer' ? 'none' : 'auto';
 		}
 		this._iframeWindow.document.documentElement.toggleAttribute(

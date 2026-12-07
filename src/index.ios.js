@@ -23,6 +23,20 @@ function decodeBase64(base64) {
 	return decoder.decode(base64ToBytes(base64));
 }
 
+// Saves made while stepping through the undo history are reported as such, so that the app stores annotations which
+// it already considers deleted
+let replayingHistory = false;
+
+function replayHistory(callback) {
+	replayingHistory = true;
+	try {
+		callback();
+	}
+	finally {
+		replayingHistory = false;
+	}
+}
+
 window.createView = (options) => {
 	log("Create " + options.type + " view");
 	const annotations = JSON.parse(decodeBase64(options.annotations));
@@ -32,6 +46,8 @@ window.createView = (options) => {
 	let url = options.url ? new URL(options.url).toString() : undefined;
 	delete options.annotations;
 	delete options.url;
+	// The page has no base stylesheet, so text annotations would use the browser's serif default
+	document.body.style.fontFamily = '-apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif';
 	window._view = new View({
 		...options,
 		platform: 'ios',
@@ -51,14 +67,52 @@ window.createView = (options) => {
 			postMessage('onRequestPageRegionImages', { requestID, pageIndex, rects, scale });
 		},
 		onSaveAnnotations: (annotations) => {
-			postMessage('onSaveAnnotations', { annotations });
+			for (let annotation of annotations) {
+				let saved = savedAnnotations.get(annotation.id) || [];
+				saved.push(comparableAnnotation(annotation));
+				savedAnnotations.set(annotation.id, saved.slice(-20));
+			}
+			// Undoing the creation of an annotation saves nothing, and an error thrown here would stop all further saving
+			if (!annotations.length) {
+				return;
+			}
+			postMessage('onSaveAnnotations', { annotations, history: replayingHistory });
 
 			if (annotations[0].type == "note") {
 				window._view.selectAnnotations([annotations[0].id]);
+				// The PDF view opens the popup of a new note only for a mouse, so ask for it, to let the comment be typed
+				if (options.type === 'pdf') {
+					window._view._view?._openAnnotationPopup?.();
+				}
 			}
 		},
 		onSetOutline: (outline) => {
 			postMessage('onSetOutline', { outline });
+		},
+		onChangeUndoHistory: ({ undoSteps, redoSteps }) => {
+			postMessage('onChangeUndoHistory', { canUndo: undoSteps.length > 0, canRedo: redoSteps.length > 0 });
+		},
+		// PDF only
+		onRequestPassword: () => {
+			postMessage('onRequestPassword');
+		},
+		onInitThumbnails: (thumbnails) => {
+			postMessage('onInitThumbnails', { thumbnails });
+		},
+		onRenderThumbnail: (thumbnail) => {
+			postMessage('onRenderThumbnail', { thumbnail });
+		},
+		onRenderAnnotationImage: ({ id, image }) => {
+			postMessage('onRenderAnnotationImage', { id, image });
+		},
+		onSetPageLabels: (pageLabels) => {
+			postMessage('onSetPageLabels', { pageLabels });
+		},
+		// The PDF view can delete annotations itself, for example by completely erasing ink
+		onDeleteAnnotations: (ids) => {
+			if (ids.length) {
+				postMessage('onDeleteAnnotations', { ids });
+			}
 		},
 		onSelectAnnotations: (ids) => {
 			postMessage('onSelectAnnotations', { ids });
@@ -68,6 +122,25 @@ window.createView = (options) => {
 			postMessage('onSetSelectionPopup', params);
 		},
 		onSetAnnotationPopup: (params) => {
+			if (options.type === 'pdf' && params?.annotation?.type === 'text') {
+				// The app's popover would cover a text annotation while it's being typed into.
+				// Focus is set after the popup, so check once the tap has been handled.
+				let id = params.annotation.id;
+				setTimeout(() => {
+					let pdfView = window._view._view;
+					// The textarea stays the active element after the keyboard is dismissed,
+					// so also require the document to hold focus.
+					let editing = pdfView?.getFocusedTextAnnotationID?.() === id
+						&& pdfView._iframeWindow?.document.hasFocus();
+					if (editing) {
+						postMessage('onSetAnnotationPopup', { hide: true });
+					}
+					else {
+						postMessage('onSetAnnotationPopup', params);
+					}
+				});
+				return;
+			}
 			postMessage('onSetAnnotationPopup', params);
 		},
 		onOpenLink: (url) => {
@@ -107,6 +180,38 @@ window.clearTool = () => {
 	window._view.setTool();
 };
 
+function comparableAnnotation(annotation) {
+	// The app keeps position numbers with 3 decimal places
+	let position = JSON.stringify(annotation.position || {}, (key, value) => (
+		typeof value === 'number' ? Math.round(value * 1000) / 1000 : value
+	));
+	return JSON.stringify([
+		annotation.type,
+		annotation.color || '',
+		annotation.comment || '',
+		annotation.text || '',
+		annotation.pageLabel || '',
+		annotation.sortIndex,
+		!!annotation.readOnly,
+		(annotation.tags || []).map(tag => tag.name + '|' + (tag.color || '')),
+		// Key order differs between the two sides
+		JSON.stringify(Object.entries(JSON.parse(position)).sort((a, b) => (a[0] > b[0]) - (a[0] < b[0])))
+	]);
+}
+
+// States of annotations which this view saved recently. The app stores them with a delay, so one can come back after
+// the user already changed the annotation again (e.g. while typing), and applying it would take the change back.
+let savedAnnotations = new Map();
+
+function isSameAsCurrent(annotation) {
+	let current = window._view._annotationManager._annotations.find(x => x.id === annotation.id);
+	if (!current) {
+		return false;
+	}
+	let comparable = comparableAnnotation(annotation);
+	return comparableAnnotation(current) === comparable || !!savedAnnotations.get(annotation.id)?.includes(comparable);
+}
+
 window.updateAnnotations = (options) => {
 	const deletions = JSON.parse(decodeBase64(options.deletions));
 	const insertions = JSON.parse(decodeBase64(options.insertions));
@@ -116,7 +221,9 @@ window.updateAnnotations = (options) => {
 		log("Delete: " + JSON.stringify(deletions));
 		window._view.unsetAnnotations(deletions);
 	}
-	let updates = [...insertions, ...modifications];
+	// The app sends back every annotation it stores, including the ones this view just saved (and again after they are
+	// synced). Applying those would only drop the undo history of the annotation, so skip them.
+	let updates = [...insertions, ...modifications].filter(annotation => !isSameAsCurrent(annotation));
 	if (updates.length > 0) {
 		log("Add/Update: " + JSON.stringify(updates));
 		window._view.setAnnotations(updates);
@@ -251,6 +358,98 @@ window.setReadAloudSpotlight = async (options) => {
 	log("Set Read Aloud spotlight: " + (anchor ? JSON.stringify(anchor) : "clear"));
 	const position = anchor ? await window._view.sdtAnchorToPosition(anchor) : null;
 	window._view.setReadAloudSpotlight(position);
+};
+
+window.undo = () => {
+	log("Undo");
+	replayHistory(() => window._view.undo());
+	// The view drops its selection on undo without notifying
+	postMessage('onSelectAnnotations', { ids: [] });
+};
+
+window.redo = () => {
+	log("Redo");
+	replayHistory(() => window._view.redo());
+	postMessage('onSelectAnnotations', { ids: [] });
+};
+
+// PDF only
+
+window.enterPassword = (options) => {
+	const password = decodeBase64(options.password);
+	log("Enter password");
+	window._view.enterPassword(password);
+};
+
+window.setPageLabels = (options) => {
+	const pageLabels = JSON.parse(decodeBase64(options.pageLabels));
+	window._view.setPageLabels(pageLabels);
+};
+
+window.renderThumbnails = (pageIndexes, options) => {
+	window._view.renderThumbnails(pageIndexes, options);
+};
+
+window.renderAnnotationImages = (ids) => {
+	window._view.renderAnnotationImages(ids);
+};
+
+window.navigateBack = () => {
+	window._view.navigateBack();
+};
+
+window.navigateForward = () => {
+	window._view.navigateForward();
+};
+
+// scrollMode: 0 - vertical, 1 - horizontal. spreadMode: 0 - single pages, 1 - spreads starting with an odd page,
+// 2 - spreads starting with an even page (the first page stays alone).
+window.setLayout = (options) => {
+	log("Set layout: " + JSON.stringify(options));
+	let pdfView = window._view._view;
+	let stats = window._view._baseViewStats || {};
+	if (Number.isInteger(options.scrollMode) && options.scrollMode !== stats.scrollMode) {
+		window._view.setScrollMode(options.scrollMode);
+	}
+	if (Number.isInteger(options.spreadMode) && options.spreadMode !== stats.spreadMode) {
+		window._view.setSpreadMode(options.spreadMode);
+	}
+	// fitting: 'page-width', 'page-fit' or 'auto'. Applied only when asked to, so a stored zoom isn't replaced on load.
+	if (options.fitting === 'page-fit') {
+		pdfView.zoomPageHeight?.();
+	}
+	else if (options.fitting === 'auto') {
+		pdfView.zoomAuto?.();
+	}
+	else if (options.fitting === 'page-width') {
+		pdfView.zoomPageWidth?.();
+	}
+};
+
+// Changes the font size of a text annotation and refits its box to the text, like the font size slider of the desktop
+// reader does. Goes through the annotation manager, so that the change can be undone and is saved back to the app.
+window.setTextAnnotationFontSize = (options) => {
+	let annotation = window._view._annotationManager._annotations.find(x => x.id === options.id);
+	if (!annotation || annotation.type !== 'text' || !(options.fontSize > 0)) {
+		return;
+	}
+	let position = { ...annotation.position, fontSize: options.fontSize };
+	let pdfView = window._view._view;
+	if (pdfView?.adjustTextAnnotationPosition) {
+		position = pdfView.adjustTextAnnotationPosition({ comment: annotation.comment, position });
+	}
+	window._view.updateAnnotations([{ id: annotation.id, sortIndex: annotation.sortIndex, position }]);
+};
+
+// Merges ink annotations of one page and color into a single annotation. The merged annotation is saved and the
+// originals are deleted through the usual callbacks.
+window.mergeAnnotations = (ids) => {
+	try {
+		window._view._saveImmediately(() => window._view._annotationManager.mergeAnnotations(ids));
+	}
+	catch (e) {
+		log("Merge failed: " + e);
+	}
 };
 
 // Notify when iframe is loaded

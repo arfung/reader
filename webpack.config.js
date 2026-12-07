@@ -203,7 +203,7 @@ function generateViewConfig(build) {
 		],
 	};
 
-	if (build === 'android' || build === 'view-dev') {
+	if (build === 'ios' || build === 'android' || build === 'view-dev') {
 		config.plugins.push(
 			new CopyWebpackPlugin({
 				patterns: [
