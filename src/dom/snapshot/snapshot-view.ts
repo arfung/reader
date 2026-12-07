@@ -167,8 +167,76 @@ class SnapshotView extends DOMView<SnapshotViewState, SnapshotViewData> {
 		return super._handleIFrameLoaded();
 	}
 
+	/**
+	 * Make the page's fixed-position elements scroll with it. Pages move, fade
+	 * or hide them from scripts as the page scrolls, and a snapshot's scripts
+	 * don't run, so they would cover the content at every scroll position.
+	 * As absolutely positioned elements they stay where they were with the
+	 * page scrolled to the top.
+	 *
+	 * Elements fixed behind the content (negative z-index) are backdrops for
+	 * the whole page and stay fixed.
+	 */
+	private _unpinFixedElements() {
+		// Rules are rewritten, rather than elements, so that it keeps working
+		// when a change of width or zoom applies different media queries.
+		// The property lets the rewritten rules make an exception for backdrops.
+		const PROPERTY = '--zotero-fixed-position';
+		let isBackdrop = (element: Element) => {
+			return parseInt(this._iframeWindow.getComputedStyle(element).zIndex) < 0;
+		};
+		let backdrops = new Set<HTMLElement>();
+		let visit = (rules: CSSRuleList) => {
+			for (let rule of rules) {
+				let { style, selectorText } = rule as CSSStyleRule;
+				if (style?.position === 'fixed') {
+					try {
+						for (let element of this._iframeDocument.querySelectorAll<HTMLElement>(selectorText)) {
+							if (isBackdrop(element)) {
+								backdrops.add(element);
+							}
+						}
+					}
+					catch {
+						// Not a selector that can be queried, like a nested one
+					}
+					style.setProperty('position', `var(${PROPERTY}, absolute)`, style.getPropertyPriority('position'));
+				}
+				// Rules in @media, @supports and @layer, and nested rules
+				let childRules = (rule as CSSGroupingRule).cssRules;
+				if (childRules) {
+					visit(childRules);
+				}
+			}
+		};
+		for (let sheet of this._iframeDocument.styleSheets) {
+			try {
+				visit(sheet.cssRules);
+			}
+			catch {
+				// Cross-origin stylesheet
+			}
+		}
+		for (let element of this._iframeDocument.querySelectorAll<HTMLElement>('[style*="fixed"]')) {
+			if (element.style.position === 'fixed' && !isBackdrop(element)) {
+				element.style.setProperty('position', 'absolute', element.style.getPropertyPriority('position'));
+			}
+		}
+		if (backdrops.size) {
+			// Keep the exception from being inherited by elements inside a backdrop
+			let style = this._iframeDocument.createElement('style');
+			style.textContent = `@property ${PROPERTY} { syntax: "*"; inherits: false; }`;
+			this._iframeDocument.head.append(style);
+			for (let element of backdrops) {
+				element.style.setProperty(PROPERTY, 'fixed');
+			}
+		}
+	}
+
 	protected override async _handleViewCreated(viewState: Partial<Readonly<SnapshotViewState>>) {
 		await super._handleViewCreated(viewState);
+
+		this._unpinFixedElements();
 
 		let style = this._iframeDocument.createElement('style');
 		style.innerHTML = injectCSS;
