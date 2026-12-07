@@ -2396,6 +2396,9 @@ abstract class DOMView<State extends DOMViewState, Data> {
 		let height = Math.floor(this._container.clientHeight * dpr) / dpr / this._iframeScale;
 		this._iframe.style.width = width + 'px';
 		this._iframe.style.height = height + 'px';
+		// Where the container is a flex container, don't let it shrink an iframe
+		// that is wider than it (when zoomed out) back to the container's width
+		this._iframe.style.flexShrink = '0';
 		if (this._iframeDocument) {
 			this._iframeDocument.documentElement.style.width = width + 'px';
 			this._iframeDocument.documentElement.style.height = height + 'px';
