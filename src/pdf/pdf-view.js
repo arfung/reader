@@ -1934,6 +1934,48 @@ class PDFView {
 		this._iframeWindow.PDFViewerApplication.zoomOut();
 	}
 
+	/**
+	 * Start a pinch that doesn't arrive as touch events, like one on an iPad's
+	 * trackpad, which only the app containing the view gets to see.
+	 *
+	 * @param {number} x Where the pinch is, in the coordinates of the window containing the view
+	 * @param {number} y
+	 */
+	startPinchZoom(x, y) {
+		let rect = this._iframe.getBoundingClientRect();
+		this._externalPinch = {
+			origin: [x - rect.left, y - rect.top],
+			factor: 1
+		};
+	}
+
+	/**
+	 * @param {number} factor Scale of the pinch relative to its start
+	 */
+	updatePinchZoom(factor) {
+		let pinch = this._externalPinch;
+		let app = this._iframeWindow?.PDFViewerApplication;
+		if (!pinch || !app?.pdfViewer || !(factor > 0)) {
+			return;
+		}
+		// Zoom the way PDF.js does for a pinch on the screen, around the place of the pinch
+		let scaleFactor = app._accumulateFactor(
+			app.pdfViewer.currentScale,
+			factor / pinch.factor,
+			'_touchUnusedFactor'
+		);
+		pinch.factor = factor;
+		app.updateZoom(null, scaleFactor, pinch.origin);
+	}
+
+	endPinchZoom() {
+		if (!this._externalPinch) {
+			return;
+		}
+		this._externalPinch = null;
+		this._iframeWindow?.PDFViewerApplication?.touchPinchEndCallback();
+	}
+
 	zoomPageWidth() {
 		this._iframeWindow.PDFViewerApplication.pdfViewer.currentScaleValue = 'page-width';
 	}
