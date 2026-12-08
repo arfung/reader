@@ -839,6 +839,19 @@ class View {
 		this._sdtView?.setPenExclusive(penExclusive);
 	}
 
+	// PDF only
+	setNativeInk(nativeInk) {
+		return this._view?.setNativeInk?.(nativeInk) ?? 0;
+	}
+
+	getPointSize() {
+		return this._view?.getPointSize?.() ?? 0;
+	}
+
+	addInkStroke(points) {
+		return this._view?.addInkStroke?.(points) ?? false;
+	}
+
 	/**
 	 * Set the height at the top of the view which the app's interface covers.
 	 * The content starts below it and scrolls underneath it.

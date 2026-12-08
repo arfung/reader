@@ -1422,6 +1422,107 @@ class PDFView {
 	}
 
 	/**
+	 * Leave freehand drawing with a pen to the app containing the view, which draws the
+	 * stroke itself and hands it over with addInkStroke() once the pen is lifted.
+	 *
+	 * @returns {number} How many CSS pixels a PDF point takes up, for the app to match the stroke width
+	 */
+	setNativeInk(nativeInk) {
+		this._nativeInk = nativeInk;
+		return this.getPointSize();
+	}
+
+	getPointSize() {
+		let scale = this._iframeWindow?.PDFViewerApplication?.pdfViewer?.currentScale;
+		return scale ? scale * 96 / 72 : 0;
+	}
+
+	/**
+	 * Add a freehand stroke drawn by the app containing the view with the active ink tool.
+	 *
+	 * @param {number[]} points x and y of each point, in the coordinates of the window containing the view
+	 * @returns {boolean} Whether the stroke was added
+	 */
+	addInkStroke(points) {
+		if (this._readOnly || this._tool.type !== 'ink' || points.length < 2) {
+			return false;
+		}
+		let rect = this._iframe.getBoundingClientRect();
+		let events = [];
+		for (let i = 0; i + 1 < points.length; i += 2) {
+			events.push({ clientX: points[i] - rect.left, clientY: points[i + 1] - rect.top });
+		}
+		// The stroke belongs to the first page it touches
+		let pageIndex;
+		for (let event of events) {
+			let position = this.pointerEventToPosition(event);
+			if (position) {
+				pageIndex = position.pageIndex;
+				break;
+			}
+		}
+		if (pageIndex === undefined) {
+			return false;
+		}
+		let path = [];
+		for (let event of events) {
+			path.push(...this.pointerEventToAltPosition(event, pageIndex).rects[0].slice(0, 2));
+		}
+		// A tap leaves a single point, which wouldn't be drawn
+		if (path.length === 2) {
+			path.push(...path);
+		}
+		this._addInkPath({
+			type: 'ink',
+			color: this._tool.color,
+			pageLabel: this._getPageLabel(pageIndex, true),
+			position: {
+				pageIndex,
+				width: this._tool.size,
+				paths: [path]
+			}
+		}, false);
+		this._render();
+		return true;
+	}
+
+	// Add a drawn path, as part of the previous ink annotation when it continues that one
+	_addInkPath(annotation, smooth = true) {
+		let lastInkAnnotation = this._annotations.find(x => x.id === this._lastAddedInkAnnotationID);
+		let path = annotation.position.paths[0];
+		if (smooth) {
+			path = smoothPath(path);
+		}
+		path = path.map(value => parseFloat(value.toFixed(3)));
+		annotation.position.paths[0] = path;
+		let dist;
+		if (lastInkAnnotation) {
+			let r1 = getPositionBoundingRect(lastInkAnnotation.position);
+			let r2 = getPositionBoundingRect(annotation.position);
+			dist = distanceBetweenRects(r1, r2);
+		}
+
+		if (lastInkAnnotation
+			&& lastInkAnnotation.position.pageIndex === annotation.position.pageIndex
+			&& lastInkAnnotation.position.width === annotation.position.width
+			&& lastInkAnnotation.color === annotation.color
+			&& Date.now() - Date.parse(lastInkAnnotation.dateModified) < 10 * 1000 && dist < 50) {
+			let { id, position } = lastInkAnnotation;
+			let paths = lastInkAnnotation.position.paths.slice();
+			paths.push(annotation.position.paths[0]);
+			position = { ...position, paths };
+			let sortIndex = getSortIndex(this._pdfPages, position);
+			this._onUpdateAnnotations([{ id, position, sortIndex }]);
+		}
+		else {
+			annotation.sortIndex = getSortIndex(this._pdfPages, annotation.position);
+			// Can return null when the file is read-only
+			let addedAnnotation = this._onAddAnnotation(annotation);
+			this._lastAddedInkAnnotationID = addedAnnotation?.id;
+		}
+	}
+
+	/**
 	 * Set the height at the top of the view which the app's interface covers.
 	 * The pages start below it and scroll underneath it.
 	 */
@@ -3190,6 +3291,10 @@ class PDFView {
 		// (the iOS app reserves only freehand drawing for the pen, see setPenExclusive)
 		let touchWithPen = event.pointerType === 'touch'
 			&& this._isPenInUse() && (this._options?.platform !== 'ios' || this._tool.type === 'ink');
+		if (this._tool.type === 'ink' && this._nativeInk && event.pointerType === 'pen') {
+			// The app draws the stroke, see setNativeInk()
+			return { action: { type: 'nativeInk' }, selectAnnotations: [] };
+		}
 		if (this._tool.type === 'ink' && !touchWithPen) {
 			return { action: { type: 'ink' }, selectAnnotations: [] };
 		}
@@ -4415,36 +4520,7 @@ class PDFView {
 						}
 					}
 					else if (action.type === 'ink' && action.annotation) {
-						let lastInkAnnotation = this._annotations.find(x => x.id === this._lastAddedInkAnnotationID);
-						let path = action.annotation.position.paths[0];
-						path = smoothPath(path);
-						path = path.map(value => parseFloat(value.toFixed(3)));
-						action.annotation.position.paths[0] = path;
-						let dist;
-						if (lastInkAnnotation) {
-							let r1 = getPositionBoundingRect(lastInkAnnotation.position);
-							let r2 = getPositionBoundingRect(action.annotation.position);
-							dist = distanceBetweenRects(r1, r2);
-						}
-
-						if (lastInkAnnotation
-							&& lastInkAnnotation.position.pageIndex === action.annotation.position.pageIndex
-							&& lastInkAnnotation.position.width === action.annotation.position.width
-							&& lastInkAnnotation.color === action.annotation.color
-							&& Date.now() - Date.parse(lastInkAnnotation.dateModified) < 10 * 1000 && dist < 50) {
-							let { id, position } = lastInkAnnotation;
-							let paths = lastInkAnnotation.position.paths.slice();
-							paths.push(action.annotation.position.paths[0]);
-							position = { ...position, paths };
-							let sortIndex = getSortIndex(this._pdfPages, position);
-							this._onUpdateAnnotations([{ id, position, sortIndex }]);
-						}
-						else {
-							action.annotation.sortIndex = getSortIndex(this._pdfPages, action.annotation.position);
-							// Can return null when the file is read-only
-							let addedAnnotation = this._onAddAnnotation(action.annotation);
-							this._lastAddedInkAnnotationID = addedAnnotation?.id;
-						}
+						this._addInkPath(action.annotation);
 					}
 					else if (action.type === 'erase' && action.triggered) {
 						let annotations = [...action.annotations.values()];

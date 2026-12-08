@@ -183,6 +183,17 @@ window.setPenExclusive = (options) => {
 	window._view.setPenExclusive(options.penExclusive);
 };
 
+// Whether the app draws pen strokes itself and hands them over with addInkStroke. PDF only.
+// Returns how many CSS pixels a PDF point takes up.
+window.setNativeInk = (options) => {
+	log("Set native ink: " + options.nativeInk);
+	return window._view.setNativeInk(options.nativeInk);
+};
+
+window.getPointSize = () => window._view.getPointSize();
+
+window.addInkStroke = (options) => window._view.addInkStroke(options.points);
+
 window.clearTool = () => {
 	log("Clear tool");
 	window._view.setTool();
