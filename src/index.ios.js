@@ -175,6 +175,12 @@ window.setTool = (options) => {
 	window._view.setTool(options);
 };
 
+// Whether only a pen annotates, leaving fingers to scroll
+window.setPenExclusive = (options) => {
+	log("Set pen exclusive: " + options.penExclusive);
+	window._view.setPenExclusive(options.penExclusive);
+};
+
 window.clearTool = () => {
 	log("Clear tool");
 	window._view.setTool();

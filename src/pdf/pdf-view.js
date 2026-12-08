@@ -93,6 +93,11 @@ import {
 const PAGE_BUFFER_KEEP_RECENT = 2;
 const PAGE_TURN_TAP_MARGIN_FRACTION = 0.2;
 const PAGE_TURN_TAP_MAX_MARGIN_PX = 96;
+// How long after a touch a mousedown is taken to be its compatibility event
+const COMPATIBILITY_MOUSE_DELAY = 700;
+// How far two fingers move together, or apart, before they scroll or pinch
+const TOUCH_SCROLL_START_DISTANCE = 10;
+const TOUCH_PINCH_START_DISTANCE = 40;
 const PAGE_TURN_TAP_AXIS_TOLERANCE_PX = 10;
 const VERTICAL_SCROLL_MODE = 0;
 const HORIZONTAL_SCROLL_MODE = 1;
@@ -419,6 +424,10 @@ class PDFView {
 		this._iframeWindow.addEventListener('contextmenu', this._handleContextMenu.bind(this));
 		this._iframeWindow.addEventListener('keyup', this._onKeyUp);
 		this._iframeWindow.addEventListener('keydown', this._handleKeyDown.bind(this), true);
+		// Registered before the listeners PDF.js adds while pinching, so it runs ahead of them
+		for (let type of ['pointermove', 'pointerup', 'pointercancel']) {
+			this._iframeWindow.addEventListener(type, this._keepPointerEventFromPinchHandling.bind(this), true);
+		}
 		this._iframeWindow.addEventListener('pointerdown', this._handlePointerDown.bind(this), true);
 		// mousedown event is necessary to get event.detail, but for touch pointerdown is necessary
 		this._iframeWindow.addEventListener('mousedown', this._handlePointerDown.bind(this), true);
@@ -1440,6 +1449,11 @@ class PDFView {
 	}
 
 	_handlePenSignal(event) {
+		// The iOS app has a setting for whether fingers annotate (see setPenExclusive),
+		// so a pen being used doesn't change what fingers do there
+		if (this._options?.platform === 'ios') {
+			return;
+		}
 		if (event.pointerType === 'pen' && this._isAnnotationToolActive()) {
 			this._markPenActive();
 		}
@@ -1467,7 +1481,8 @@ class PDFView {
 			this._iframeWindow.PDFViewerApplication.pdfCursorTools.switchTool(0);
 		}
 
-		// WebKit on iOS keeps scrolling even if touchmove is cancelled, unless touch-action is none
+		// WebKit on iOS keeps scrolling even if touchmove is cancelled, unless touch-action is none.
+		// Fingers that are left to scroll then do it through _updateTouchScroll.
 		if (this._options.platform === 'web' || this._options.platform === 'ios') {
 			this._iframeWindow.document.getElementById('viewerContainer').style.touchAction = tool.type !== 'pointer' ? 'none' : 'auto';
 		}
@@ -3102,7 +3117,9 @@ class PDFView {
 		}
 		// While a pen is in use, fingers (and palms) only scroll and select existing annotations,
 		// they don't use the active annotation tool
-		let touchWithPen = event.pointerType === 'touch' && this._isPenInUse();
+		// (the iOS app reserves only freehand drawing for the pen, see setPenExclusive)
+		let touchWithPen = event.pointerType === 'touch'
+			&& this._isPenInUse() && (this._options?.platform !== 'ios' || this._tool.type === 'ink');
 		if (this._tool.type === 'ink' && !touchWithPen) {
 			return { action: { type: 'ink' }, selectAnnotations: [] };
 		}
@@ -3305,6 +3322,18 @@ class PDFView {
 		if (this._nativeTextSelection?.handlePointerDown(event)) {
 			return;
 		}
+		// WebKit on iOS can still fire a compatibility mousedown after a touch, even though
+		// touchend is cancelled, when the touch lands outside the text layer (e.g. on a page
+		// whose text layer isn't rendered yet after zooming). No pointerup follows it, so the
+		// action it would start never ends and swallows the next touch.
+		if (event.pointerType === 'touch' || event.pointerType === 'pen') {
+			this._lastTouchPointerTime = Date.now();
+		}
+		else if (this._options.platform === 'ios'
+				&& event.type === 'mousedown'
+				&& Date.now() - (this._lastTouchPointerTime || 0) < COMPATIBILITY_MOUSE_DELAY) {
+			return;
+		}
 		if (doubleTap) {
 			this._iframeWindow.clearTimeout(this._pendingBackdropTap.timeout);
 		}
@@ -3326,6 +3355,18 @@ class PDFView {
 			this._clearPointerAction();
 			this._setSelectionRanges();
 			this._render();
+		}
+		// A new primary touch means every earlier finger has lifted. If an earlier touch is
+		// still marked as down, its release was lost (see _handleTouchStart), so drop it
+		// instead of letting it swallow this touch.
+		if (this._pointerDownTriggered
+				&& event.type === 'pointerdown'
+				&& event.pointerType === 'touch'
+				&& event.isPrimary
+				&& this._pointerDownTap?.pointerType === 'touch'
+				&& this._pointerDownTap.pointerId !== event.pointerId
+				&& !this._touchTransform) {
+			this._clearPointerAction();
 		}
 		if (this._pointerDownTriggered) {
 			return;
@@ -3554,10 +3595,155 @@ class PDFView {
 		this._render();
 	}
 
+	// While two fingers pinch, PDF.js stops pointer events at the window so that nothing else
+	// reacts to them. On iOS the listeners doing that are sometimes never removed when the
+	// pinch ends, and from then on they swallow every pointer event: taps, strokes and
+	// selection stop working. Pointer events that aren't part of a two-finger gesture are
+	// therefore made immune to being stopped there.
+	_keepPointerEventFromPinchHandling(event) {
+		if (this._options?.platform !== 'ios') {
+			return;
+		}
+		if (event.pointerType === 'pen'
+				|| event.pointerType === 'touch' && event.isPrimary && !this._multiTouchGesture) {
+			event.stopPropagation = () => {};
+		}
+	}
+
 	_handleTouchStart(event) {
+		if (event.touches?.length === 1) {
+			this._multiTouchGesture = false;
+		}
+		else if (event.touches?.length > 1) {
+			this._multiTouchGesture = true;
+		}
+		// PDF.js listens on the window for the end of a pinch. When the element under a finger
+		// is replaced while zooming, its touchend is dispatched on a detached node and never
+		// reaches the window, so PDF.js stays in its pinch state and swallows every later
+		// pointerup - taps stop working. A touch that starts with one finger on the screen
+		// means any earlier pinch is over, so end it for PDF.js.
+		if (event.isTrusted && event.touches.length === 1) {
+			let cancelEvent = new this._iframeWindow.Event('touchcancel', { cancelable: true });
+			Object.defineProperty(cancelEvent, 'touches', { value: [] });
+			this._iframeWindow.dispatchEvent(cancelEvent);
+		}
 		// Keep PDF.js from treating a pen and palm as a two-finger pinch.
 		if (this._pointerDownTap?.pointerType === 'pen') {
 			event.stopPropagation();
+		}
+		if (this._options?.platform === 'ios') {
+			this._stopTouchScrollMomentum();
+			// A second finger turns a finger stroke into a two-finger scroll or pinch
+			if (event.touches?.length === 2
+					&& this._tool.type !== 'pointer'
+					&& this._pointerDownTap?.pointerType === 'touch'
+					&& !this._touchTransform) {
+				this._clearPointerAction();
+				this._render();
+			}
+			this._updateTouchScroll(event);
+		}
+	}
+
+	// On iOS nothing scrolls natively while an annotation tool is active (touch-action is none),
+	// so fingers that don't annotate scroll the document here: two fingers always, and one
+	// finger while freehand drawing is left to the pen.
+	_getTouchScrollPoint(event) {
+		let touches = Array.from(event.touches || []);
+		if (this._tool.type === 'pointer'
+				|| !touches.length
+				|| touches.length > 2
+				|| touches.some(touch => touch.touchType === 'stylus')
+				|| this._pointerDownTap?.pointerType === 'pen'
+				|| this._touchTransform) {
+			return null;
+		}
+		if (touches.length === 1
+				&& (!(this._isPenInUse() && this._tool.type === 'ink')
+					|| this.action && this.action.type !== 'none')) {
+			return null;
+		}
+		return {
+			key: touches.map(touch => touch.identifier).sort().join(','),
+			x: touches.reduce((sum, touch) => sum + touch.clientX, 0) / touches.length,
+			y: touches.reduce((sum, touch) => sum + touch.clientY, 0) / touches.length,
+			// Distance between two fingers, to tell a scroll from a pinch
+			spread: touches.length === 2
+				? Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY)
+				: null,
+			time: event.timeStamp,
+			velocityX: 0,
+			velocityY: 0
+		};
+	}
+
+	_updateTouchScroll(event) {
+		let previous = this._touchScroll;
+		let point = this._getTouchScrollPoint(event);
+		if (point && previous?.key === point.key) {
+			point.start = previous.start;
+			point.gesture = previous.gesture;
+			// Two fingers either scroll or pinch for the whole gesture, whichever they do first.
+			// Without this the spread of the fingers changing a little while scrolling also zooms.
+			if (point.spread !== null && !point.gesture) {
+				let moved = Math.hypot(point.x - point.start.x, point.y - point.start.y);
+				let spread = Math.abs(point.spread - point.start.spread);
+				if (spread > TOUCH_PINCH_START_DISTANCE && spread > moved) {
+					point.gesture = 'pinch';
+				}
+				else if (moved > TOUCH_SCROLL_START_DISTANCE) {
+					point.gesture = 'scroll';
+				}
+			}
+			if (point.spread !== null && point.gesture !== 'pinch' && event.type === 'touchmove') {
+				// Keep PDF.js, which listens on the same window, from pinching
+				event.stopImmediatePropagation();
+			}
+			if (point.spread === null || point.gesture === 'scroll') {
+				let deltaX = point.x - previous.x;
+				let deltaY = point.y - previous.y;
+				let viewerContainer = this._iframeWindow.document.getElementById('viewerContainer');
+				viewerContainer.scrollLeft -= deltaX;
+				viewerContainer.scrollTop -= deltaY;
+				let elapsed = Math.max(point.time - previous.time, 1);
+				point.velocityX = 0.6 * deltaX / elapsed + 0.4 * previous.velocityX;
+				point.velocityY = 0.6 * deltaY / elapsed + 0.4 * previous.velocityY;
+			}
+		}
+		else if (point) {
+			point.start = { x: point.x, y: point.y, spread: point.spread };
+		}
+		this._touchScroll = point;
+		// Keep gliding after the fingers lift, like native scrolling does
+		if (!point && previous && event.type === 'touchend' && event.timeStamp - previous.time < 100) {
+			this._startTouchScrollMomentum(previous.velocityX, previous.velocityY);
+		}
+	}
+
+	_startTouchScrollMomentum(velocityX, velocityY) {
+		let viewerContainer = this._iframeWindow.document.getElementById('viewerContainer');
+		let lastTime = null;
+		let step = (time) => {
+			let elapsed = lastTime === null ? 16 : Math.min(time - lastTime, 50);
+			lastTime = time;
+			viewerContainer.scrollLeft -= velocityX * elapsed;
+			viewerContainer.scrollTop -= velocityY * elapsed;
+			let decay = Math.exp(-elapsed / 325);
+			velocityX *= decay;
+			velocityY *= decay;
+			this._touchScrollMomentumFrame = Math.hypot(velocityX, velocityY) > 0.02 && !this._destroyed
+				? this._iframeWindow.requestAnimationFrame(step)
+				: null;
+		};
+		if (Math.hypot(velocityX, velocityY) > 0.1) {
+			this._touchScrollMomentumFrame = this._iframeWindow.requestAnimationFrame(step);
+		}
+	}
+
+	_stopTouchScrollMomentum() {
+		if (this._touchScrollMomentumFrame) {
+			this._iframeWindow.cancelAnimationFrame(this._touchScrollMomentumFrame);
+			this._touchScrollMomentumFrame = null;
 		}
 	}
 
@@ -3579,11 +3765,14 @@ class PDFView {
 		if (this._nativeTextSelection?.shouldDeferEvent(event)) {
 			return;
 		}
+		if (this._options?.platform === 'ios') {
+			this._updateTouchScroll(event);
+		}
 		if (
 			// Prevent default touch action (which is scroll) if any tool is enabled
 			// except for fingers while a pen is in use, which are left to scroll
 			this._tool.type !== 'pointer' && event.target.id !== 'viewer'
-				&& (!this._isPenInUse() || this._pointerDownTap?.pointerType === 'pen')
+				&& (!(this._isPenInUse() && (this._options?.platform !== 'ios' || this._tool.type === 'ink')) || this._pointerDownTap?.pointerType === 'pen')
 			// Or a text selection action is triggered using a pen in the page (not the gray area)
 			|| this.action?.type === 'selectText'
 			// Or a selected annotation is being transformed by touch
@@ -3594,6 +3783,9 @@ class PDFView {
 	}
 
 	_handleTouchEnd(event) {
+		if (this._options?.platform === 'ios') {
+			this._updateTouchScroll(event);
+		}
 		this._nativeTextSelection?.handlePointerUp();
 		// Don't let another finger's native-touch handoff abort a transform in progress
 		if (!this._touchTransform && this._nativeTextSelection?.shouldAllowNativeTouch(event)) {
@@ -4060,6 +4252,9 @@ class PDFView {
 
 	_handlePointerUp(event) {
 		let doubleTap = !!this._pointerDownTap?.doubleTap;
+		if (event.pointerType === 'touch' || event.pointerType === 'pen') {
+			this._lastTouchPointerTime = Date.now();
+		}
 		this._nativeTextSelection?.handlePointerUp();
 		if (this._nativeTextSelection?.shouldDeferEvent(event)) {
 			if (doubleTap) {
