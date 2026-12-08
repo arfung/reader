@@ -177,6 +177,7 @@ class PDFView {
 		this._penActive = options.penActive ?? false;
 		this._penActiveTimeout = null;
 		this._penExclusive = options.penExclusive ?? false;
+		this._topInset = options.topInset ?? 0;
 		this._readAloudPositionLocked = true;
 		this._readAloudScrolling = false;
 
@@ -459,6 +460,7 @@ class PDFView {
 		this._dragCanvas.style.position = 'absolute';
 		this._dragCanvas.style.left = '-100%';
 		this._iframeWindow.document.body.append(this._dragCanvas);
+		this._applyTopInset();
 
 		this._readAloudJumpButton = new ReadAloudJumpButton(this._iframeWindow.document, {
 			container: this._iframeWindow.document.getElementById('viewerContainer'),
@@ -1417,6 +1419,32 @@ class PDFView {
 	setPenExclusive(penExclusive) {
 		this._penExclusive = penExclusive;
 		this._updatePenActiveState();
+	}
+
+	/**
+	 * Set the height at the top of the view which the app's interface covers.
+	 * The pages start below it and scroll underneath it.
+	 */
+	setTopInset(topInset) {
+		this._topInset = topInset;
+		this._applyTopInset();
+	}
+
+	_applyTopInset() {
+		let document = this._iframeWindow?.document;
+		let viewer = document?.getElementById('viewer');
+		let container = document?.getElementById('viewerContainer');
+		// Nothing to do where no inset is ever set
+		if (!viewer || !container || (!this._topInset && !this._appliedTopInset)) {
+			return;
+		}
+		let previous = this._appliedTopInset || 0;
+		this._appliedTopInset = this._topInset;
+		viewer.style.paddingTop = this._topInset + 'px';
+		// The inset is part of the scrolled content, so pages further down would move with it
+		if (container.scrollTop > 0) {
+			container.scrollTop += this._topInset - previous;
+		}
 	}
 
 	_isPenInUse() {

@@ -233,6 +233,10 @@ class SnapshotView extends DOMView<SnapshotViewState, SnapshotViewData> {
 		}
 	}
 
+	protected override get _supportsTopInset(): boolean {
+		return true;
+	}
+
 	protected override async _handleViewCreated(viewState: Partial<Readonly<SnapshotViewState>>) {
 		await super._handleViewCreated(viewState);
 

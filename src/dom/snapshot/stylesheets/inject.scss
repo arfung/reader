@@ -16,3 +16,10 @@ body.force-static-theme {
 		color: var(--text-color);
 	}
 }
+
+// The app's interface covers the top of the view. The content starts below it
+// and scrolls underneath it.
+:root {
+	margin-top: var(--view-top-inset, 0px) !important;
+	scroll-padding-top: var(--view-top-inset, 0px);
+}

@@ -244,6 +244,9 @@ abstract class DOMView<State extends DOMViewState, Data> {
 
 	protected _penExclusive: boolean;
 
+	/** Height at the top of the view which the app's interface covers, in screen pixels */
+	protected _topInset: number;
+
 	private _resizeObserver: ResizeObserver;
 
 	private _lastResizeObserverWidth: number | null = null;
@@ -274,6 +277,7 @@ abstract class DOMView<State extends DOMViewState, Data> {
 		this._findState = options.findState;
 		this._penActive = options.penActive ?? false;
 		this._penExclusive = options.penExclusive ?? false;
+		this._topInset = options.topInset ?? 0;
 		this._overlayPopupDelayer = new PopupDelayer({ open: !!this._overlayPopup });
 		this._history = new History({
 			onUpdate: () => this._updateViewStats(),
@@ -453,6 +457,7 @@ abstract class DOMView<State extends DOMViewState, Data> {
 		let injectStyle = this._iframeDocument.createElement('style');
 		injectStyle.innerHTML = injectCSS;
 		this._iframeDocument.head.append(injectStyle);
+		this._applyTopInset();
 
 		let annotationOverlay = this._iframeDocument.createElement('div');
 		annotationOverlay.id = 'annotation-overlay';
@@ -2416,6 +2421,7 @@ abstract class DOMView<State extends DOMViewState, Data> {
 		this._iframeScale = scale;
 		this._iframe.style.transformOrigin = '0 0';
 		this._iframe.style.transform = scale === 1 ? '' : `scale(${scale})`;
+		this._applyTopInset();
 		this._layoutIframe();
 	}
 
@@ -2823,6 +2829,33 @@ abstract class DOMView<State extends DOMViewState, Data> {
 		}
 	}
 
+	/**
+	 * Whether the content can start below the top inset and scroll underneath it.
+	 * Otherwise the inset has to be kept out of the view by whoever embeds it.
+	 */
+	protected get _supportsTopInset(): boolean {
+		return false;
+	}
+
+	setTopInset(topInset: number) {
+		let previous = this._topInsetInIframe;
+		this._topInset = topInset;
+		this._applyTopInset();
+		// The inset is part of the document, so content further down would move with it
+		let delta = this._topInsetInIframe - previous;
+		if (delta && this._iframeWindow && this._iframeWindow.scrollY > 0) {
+			this._iframeWindow.scrollBy({ top: delta, behavior: 'instant' });
+		}
+	}
+
+	private get _topInsetInIframe(): number {
+		return this._supportsTopInset ? this._topInset / this._iframeScale : 0;
+	}
+
+	protected _applyTopInset() {
+		this._iframeDocument?.documentElement.style.setProperty('--view-top-inset', this._topInsetInIframe + 'px');
+	}
+
 	setPenExclusive(penExclusive: boolean) {
 		this._penExclusive = penExclusive;
 	}
@@ -3017,6 +3050,7 @@ export type DOMViewOptions<State extends DOMViewState, Data> = {
 	hyphenate?: boolean;
 	penActive?: boolean;
 	penExclusive?: boolean;
+	topInset?: number;
 	readAloudState: ReadAloudStateSnapshot;
 	readAloudVoices: Map<string, string>,
 	onSetOutline: (outline: OutlineItem[]) => void;

@@ -122,6 +122,10 @@ class SDTView extends DOMView<DOMViewState, SDTViewData> {
 		return getSDTLang(this._structure);
 	}
 
+	protected override get _supportsTopInset(): boolean {
+		return true;
+	}
+
 	protected override async _handleViewCreated(viewState: Partial<DOMViewState>) {
 		let getBlockCrops = this._options.data.getBlockCrops;
 		this._iframeDocument.body.append(renderSDT(this._structure, this._iframeDocument, {

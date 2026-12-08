@@ -63,6 +63,9 @@ class View {
 		this._colorScheme = options.colorScheme;
 		this._tool = options.tool || { type: 'pointer' };
 
+		// Height at the top of the view which the app's interface covers
+		this._topInset = options.topInset ?? 0;
+
 		// Reading Mode overlay, shown on top of the (hidden) base view
 		this._sdtView = null;
 		this._readingModeQueue = null;
@@ -156,6 +159,7 @@ class View {
 			colorScheme: this._colorScheme,
 			penActive: this._options.penActive ?? false,
 			penExclusive: this._options.penExclusive ?? false,
+			topInset: this._topInset,
 			fontFamily: this._options.fontFamily,
 			onAddAnnotation,
 			onUpdateAnnotations,
@@ -833,6 +837,16 @@ class View {
 	setPenExclusive(penExclusive) {
 		this._view?.setPenExclusive(penExclusive);
 		this._sdtView?.setPenExclusive(penExclusive);
+	}
+
+	/**
+	 * Set the height at the top of the view which the app's interface covers.
+	 * The content starts below it and scrolls underneath it.
+	 */
+	setTopInset(topInset) {
+		this._topInset = topInset;
+		this._view?.setTopInset(topInset);
+		this._sdtView?.setTopInset(topInset);
 	}
 
 	setFontFamily(fontFamily) {

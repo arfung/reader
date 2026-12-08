@@ -117,7 +117,7 @@ function determineScrollIntoViewPosition(
 
 	let scrollingBoxRect = isElement(scrollingBox)
 		? scrollingBox.getBoundingClientRect()
-		: new DOMRect(0, 0, scrollingBox.innerWidth, scrollingBox.innerHeight);
+		: getViewportRect(scrollingBox);
 
 	let xOffset = calculateInlineOffset(targetRect, scrollingBoxRect, inline);
 	let yOffset = calculateBlockOffset(targetRect, scrollingBoxRect, block);
@@ -128,6 +128,15 @@ function determineScrollIntoViewPosition(
 		x: currentPosition.x + xOffset,
 		y: currentPosition.y + yOffset
 	};
+}
+
+/**
+ * The part of the viewport that targets are scrolled into, which leaves out
+ * the scroll padding at its top
+ */
+function getViewportRect(win: Window): DOMRect {
+	let padding = parseFloat(win.getComputedStyle(win.document.documentElement).scrollPaddingTop) || 0;
+	return new DOMRect(0, padding, win.innerWidth, win.innerHeight - padding);
 }
 
 function getTargetRect(target: ScrollTarget): DOMRect {

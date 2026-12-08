@@ -165,6 +165,8 @@ window.setContainerInsets = (options) => {
 	log("Set container insets: " + JSON.stringify(options));
 	const style = document.documentElement.style;
 	style.setProperty('--safe-area-inset-top', (options.top || 0) + 'px');
+	// Height at the top which the app's interface covers and the content scrolls under
+	window._view.setTopInset(options.contentTop || 0);
 	style.setProperty('--safe-area-inset-right', (options.right || 0) + 'px');
 	style.setProperty('--safe-area-inset-bottom', (options.bottom || 0) + 'px');
 	style.setProperty('--safe-area-inset-left', (options.left || 0) + 'px');
