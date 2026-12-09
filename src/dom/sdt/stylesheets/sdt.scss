@@ -4,6 +4,10 @@
 	}
 	text-align: justify;
 	text-rendering: optimizeLegibility;
+	// iOS enlarges text in wide blocks on its own and then keeps it at that size, so zooming in would change the space
+	// between lines but not the size of the text. The text is sized for reading here already.
+	-webkit-text-size-adjust: 100%;
+	text-size-adjust: 100%;
 
 	// Dynamic leading (from readium-css)
 	--content-line-height-compensation: 1;
@@ -33,12 +37,14 @@ body {
 	padding: 3rem;
 	overflow-wrap: break-word;
 
+	// The text inside is zoomed, the body isn't, so the column grows and shrinks with the zoom to keep about as many
+	// characters on a line. Zoomed in past the width of the view, the text reflows to fit it.
 	:root[data-page-width="narrow"] & {
-		max-inline-size: 650px;
+		max-inline-size: calc(650px * var(--scale, 1));
 	}
 
 	:root[data-page-width="normal"] & {
-		max-inline-size: 800px;
+		max-inline-size: calc(800px * var(--scale, 1));
 	}
 
 	:root[data-page-width="full"] & {
