@@ -80,6 +80,8 @@ const PEN_ACTIVE_TIMEOUT = 5 * 60 * 1000;
 
 // Smallest scale change applied during a pinch, so that jitter doesn't reflow the document
 const PINCH_MIN_SCALE_STEP = 0.005;
+// How long after a wheel event that zoomed the next one is taken to continue the same gesture
+const WHEEL_ZOOM_GESTURE_TIMEOUT = 250;
 
 abstract class DOMView<State extends DOMViewState, Data> {
 	readonly MIN_SCALE = 0.6;
@@ -233,6 +235,11 @@ abstract class DOMView<State extends DOMViewState, Data> {
 	protected _resizingAnnotationID: string | null = null;
 
 	protected _pinch: PinchState | null = null;
+
+	/** A pinch on a trackpad, which arrives as wheel events */
+	private _wheelPinch: { pinch: PinchState; factor: number; timeout: ReturnType<typeof setTimeout> } | null = null;
+
+	private _lastWheelZoomTime: number | null = null;
 
 	protected _outline!: OutlineItem[];
 
@@ -2345,10 +2352,39 @@ abstract class DOMView<State extends DOMViewState, Data> {
 		this._repositionPopups();
 	}
 
+	/**
+	 * A pinch on a trackpad is a series of wheel events, each with the factor to zoom by.
+	 * They are handled as one pinch, which zooms around the pointer at most once per frame,
+	 * and ends when the events stop coming.
+	 */
+	private _updateWheelPinch(event: WheelEvent, scaleFactor: number) {
+		let wheelPinch = this._wheelPinch;
+		if (wheelPinch && wheelPinch.pinch === this._pinch) {
+			clearTimeout(wheelPinch.timeout);
+		}
+		else {
+			this._beginPinch(event.clientX, event.clientY, 1);
+			wheelPinch = this._wheelPinch = { pinch: this._pinch!, factor: 1, timeout: 0 as never };
+		}
+		let pinch = wheelPinch.pinch;
+		this._setPinchTargetScale(pinch, pinch.startScale * wheelPinch.factor * scaleFactor);
+		// Pinching past a limit shouldn't have to be undone before the scale changes again
+		wheelPinch.factor = pinch.targetScale / pinch.startScale;
+		wheelPinch.timeout = setTimeout(() => {
+			if (this._pinch === pinch) {
+				this._endPinch();
+			}
+		}, WHEEL_ZOOM_GESTURE_TIMEOUT);
+	}
+
 	private _endPinch() {
 		let pinch = this._pinch;
 		if (!pinch) {
 			return;
+		}
+		if (this._wheelPinch) {
+			clearTimeout(this._wheelPinch.timeout);
+			this._wheelPinch = null;
 		}
 		if (pinch.frame !== null) {
 			this._iframeWindow.cancelAnimationFrame(pinch.frame);
@@ -2606,11 +2642,16 @@ abstract class DOMView<State extends DOMViewState, Data> {
 		event.preventDefault();
 		event.stopPropagation();
 
-		// Don't turn a scroll into a zoom when modifier is pressed
-		if (this._lastScrollTime !== null && event.timeStamp - this._lastScrollTime < 100) {
+		// Don't turn a scroll into a zoom when modifier is pressed.
+		// Zooming scrolls the document to keep the content in place, and that scroll
+		// mustn't stop the rest of a zoom gesture.
+		let isZooming = this._lastWheelZoomTime !== null
+			&& event.timeStamp - this._lastWheelZoomTime < WHEEL_ZOOM_GESTURE_TIMEOUT;
+		if (!isZooming && this._lastScrollTime !== null && event.timeStamp - this._lastScrollTime < 100) {
 			this._lastScrollTime = event.timeStamp;
 			return;
 		}
+		this._lastWheelZoomTime = event.timeStamp;
 
 		let deltaMode = event.deltaMode;
 		let scaleFactor = Math.exp(-event.deltaY / 100);
@@ -2622,7 +2663,7 @@ abstract class DOMView<State extends DOMViewState, Data> {
 			&& event.deltaZ === 0;
 
 		if (isPinchToZoom) {
-			this.zoomBy(scaleFactor - 1);
+			this._updateWheelPinch(event, scaleFactor);
 		}
 		else {
 			let delta = -event.deltaY;
