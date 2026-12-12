@@ -939,6 +939,7 @@ abstract class DOMView<State extends DOMViewState, Data> {
 				iframe={this._iframe}
 				annotations={displayedAnnotations}
 				selectedAnnotationIDs={this._selectedAnnotationIDs}
+				keepNotesInView={this._keepsNotesInView}
 				onPointerDown={this._handleAnnotationPointerDown}
 				onPointerUp={this._handleAnnotationPointerUp}
 				onContextMenu={this._handleAnnotationContextMenu}
@@ -2875,6 +2876,14 @@ abstract class DOMView<State extends DOMViewState, Data> {
 	 * Otherwise the inset has to be kept out of the view by whoever embeds it.
 	 */
 	protected get _supportsTopInset(): boolean {
+		return false;
+	}
+
+	/**
+	 * Whether note markers are kept within the width of the view rather than placed wherever the margin beside the
+	 * text puts them. Only for views whose annotation overlay has the coordinates of the viewport.
+	 */
+	protected get _keepsNotesInView(): boolean {
 		return false;
 	}
 

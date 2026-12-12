@@ -38,7 +38,7 @@ export type DisplayedAnnotation = {
 };
 
 export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = (props) => {
-	let { iframe, annotations, selectedAnnotationIDs, onPointerDown, onPointerUp, onContextMenu, onDragStart, onResizeStart, onResizeEnd } = props;
+	let { iframe, annotations, selectedAnnotationIDs, keepNotesInView, onPointerDown, onPointerUp, onContextMenu, onDragStart, onResizeStart, onResizeEnd } = props;
 
 	let [isResizing, setResizing] = useState(false);
 	let [isPointerDownOutside, setPointerDownOutside] = useState(false);
@@ -199,6 +199,7 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = (props) => {
 			<StaggeredNotes
 				annotations={notes}
 				selectedAnnotationIDs={selectedAnnotationIDs}
+				keepInView={keepNotesInView}
 				onPointerDown={handlePointerDown}
 				onPointerUp={handlePointerUp}
 				onContextMenu={handleContextMenu}
@@ -213,6 +214,11 @@ type AnnotationOverlayProps = {
 	iframe: HTMLIFrameElement;
 	annotations: DisplayedAnnotation[];
 	selectedAnnotationIDs: string[];
+	/**
+	 * Keep note markers within the width of the view, for views whose overlay coordinates are those of the viewport.
+	 * The margin beside the text can be narrower than a marker, as in an EPUB on a phone.
+	 */
+	keepNotesInView?: boolean;
 	onPointerDown: (id: string, event: React.PointerEvent) => void;
 	onPointerUp: (id: string, event: React.PointerEvent) => void;
 	onContextMenu: (id: string, event: React.MouseEvent) => void;
@@ -478,7 +484,7 @@ type HighlightOrUnderlineProps = {
 };
 
 const Note: React.FC<NoteProps> = (props) => {
-	let { annotation, staggerIndex, selected, onPointerDown, onPointerUp, onContextMenu, onDragStart } = props;
+	let { annotation, staggerIndex, selected, keepInView, onPointerDown, onPointerUp, onContextMenu, onDragStart } = props;
 
 	let dragImageRef = useRef<SVGSVGElement>(null);
 	let doc = annotation.range.commonAncestorContainer.ownerDocument;
@@ -506,6 +512,15 @@ const Note: React.FC<NoteProps> = (props) => {
 	let staggerOffset = (staggerIndex || 0) * 15;
 	let x = rect.left + (rtl ? -25 : rect.width + 25) + (rtl ? -1 : 1) * staggerOffset;
 	let y = rect.top + staggerOffset;
+	if (keepInView) {
+		// Half of the large icon, its selection border, and a small gap from the edge
+		let inset = 12 + 6 + 4;
+		let viewLeft = doc.defaultView.scrollX;
+		let viewRight = viewLeft + doc.documentElement.clientWidth;
+		if (viewRight - viewLeft > inset * 2) {
+			x = Math.min(Math.max(x, viewLeft + inset), viewRight - inset);
+		}
+	}
 	return (
 		<CommentIcon
 			ref={dragImageRef}
@@ -529,6 +544,7 @@ type NoteProps = {
 	annotation: DisplayedAnnotation,
 	staggerIndex?: number,
 	selected: boolean;
+	keepInView?: boolean;
 	onPointerDown?: (annotation: DisplayedAnnotation, event: React.PointerEvent) => void;
 	onPointerUp?: (annotation: DisplayedAnnotation, event: React.PointerEvent) => void;
 	onContextMenu?: (annotation: DisplayedAnnotation, event: React.MouseEvent) => void;
@@ -554,7 +570,7 @@ type NotePreviewProps = {
 };
 
 const StaggeredNotes: React.FC<StaggeredNotesProps> = (props) => {
-	let { annotations, selectedAnnotationIDs, onPointerDown, onPointerUp, onContextMenu, onDragStart } = props;
+	let { annotations, selectedAnnotationIDs, keepInView, onPointerDown, onPointerUp, onContextMenu, onDragStart } = props;
 	let staggerMap = new Map<string, number>();
 	return <>
 		{annotations.map((annotation) => {
@@ -572,6 +588,7 @@ const StaggeredNotes: React.FC<StaggeredNotesProps> = (props) => {
 						staggerIndex={stagger}
 						key={annotation.key}
 						selected={selectedAnnotationIDs.includes(annotation.id)}
+						keepInView={keepInView}
 						onPointerDown={onPointerDown}
 						onPointerUp={onPointerUp}
 						onContextMenu={onContextMenu}
@@ -587,6 +604,7 @@ const StaggeredNotes: React.FC<StaggeredNotesProps> = (props) => {
 							staggerIndex={stagger}
 							key={annotation.key}
 							selected={false}
+							keepInView={keepInView}
 						/>
 					</div>
 				);
@@ -598,6 +616,7 @@ StaggeredNotes.displayName = 'StaggeredNotes';
 type StaggeredNotesProps = {
 	annotations: DisplayedAnnotation[];
 	selectedAnnotationIDs: string[];
+	keepInView?: boolean;
 	onPointerDown: (annotation: DisplayedAnnotation, event: React.PointerEvent) => void;
 	onPointerUp: (annotation: DisplayedAnnotation, event: React.PointerEvent) => void;
 	onContextMenu: (annotation: DisplayedAnnotation, event: React.MouseEvent) => void;

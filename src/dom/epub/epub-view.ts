@@ -101,6 +101,12 @@ class EPUBView extends DOMView<EPUBViewState, EPUBViewData> {
 		}
 	}
 
+	// The book's margins can be narrower than a note marker, and the overlay has the coordinates of the viewport in
+	// both flows
+	protected override get _keepsNotesInView(): boolean {
+		return true;
+	}
+
 	protected _getSrcDoc() {
 		return '<!DOCTYPE html><html><body></body></html>';
 	}
